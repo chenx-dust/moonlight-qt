@@ -440,8 +440,9 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
     }
 }
 
-void Session::clSetHdrMode(bool enabled)
+void Session::clSetHdrMode(bool enabled, void* hdrMetadata)
 {
+    Q_UNUSED(hdrMetadata);
     // If we're in the process of recreating our decoder when we get
     // this callback, we'll drop it. The main thread will make the
     // callback when it finishes creating the new decoder.
@@ -3627,6 +3628,12 @@ void Session::exec()
             case SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS:
                 m_InputHandler->setAdaptiveTriggers((uint16_t)(uintptr_t)event.user.data1,
                                                     (DualSenseOutputReport *)event.user.data2);
+                break;
+            case SDL_CODE_FLUSH_TOUCHPAD_FRAME:
+                // Ignore a stale flush event left behind by an earlier input handler.
+                if (event.user.data1 == m_InputHandler) {
+                    m_InputHandler->flushPendingTouchpadFrameEvent();
+                }
                 break;
             default:
                 SDL_assert(false);

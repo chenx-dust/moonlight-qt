@@ -11,6 +11,9 @@ class StreamingPreferences : public QObject
 public:
     static StreamingPreferences* get(QQmlEngine *qmlEngine = nullptr);
 
+    // This setting must be read before SDL initializes any subsystem.
+    static bool isNativeTouchpadEnabledAtStartup();
+
     Q_INVOKABLE static int
     getDefaultBitrate(int width, int height, int fps, bool yuv444);
 
@@ -153,6 +156,7 @@ public:
     Q_PROPERTY(bool absoluteMouseMode MEMBER absoluteMouseMode NOTIFY absoluteMouseModeChanged)
     Q_PROPERTY(bool showLocalCursor MEMBER showLocalCursor NOTIFY showLocalCursorChanged)
     Q_PROPERTY(bool absoluteTouchMode MEMBER absoluteTouchMode NOTIFY absoluteTouchModeChanged)
+    Q_PROPERTY(bool enableNativeTouchpad MEMBER enableNativeTouchpad NOTIFY enableNativeTouchpadChanged)
     Q_PROPERTY(bool framePacing MEMBER framePacing NOTIFY framePacingChanged)
     Q_PROPERTY(bool videoEnhancement MEMBER videoEnhancement NOTIFY videoEnhancementChanged)
     Q_PROPERTY(bool streamResolutionScale MEMBER streamResolutionScale NOTIFY streamResolutionScaleChanged)
@@ -212,6 +216,7 @@ public:
     bool absoluteMouseMode;
     bool showLocalCursor;
     bool absoluteTouchMode;
+    bool enableNativeTouchpad;
     bool framePacing;
     bool videoEnhancement;
     bool streamResolutionScale;
@@ -269,6 +274,7 @@ signals:
     void absoluteMouseModeChanged();
     void showLocalCursorChanged();
     void absoluteTouchModeChanged();
+    void enableNativeTouchpadChanged();
     void audioConfigChanged();
     void videoCodecConfigChanged();
     void enableHdrChanged();
@@ -315,4 +321,3 @@ private:
 
     QQmlEngine* m_QmlEngine;
 };
-

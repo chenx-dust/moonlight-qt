@@ -94,20 +94,7 @@ void SdlInputHandler::handleAbsoluteFingerEvent(SDL_TouchFingerEvent* event)
         return;
     }
 
-    uint32_t pointerId;
-
-    // If the pointer ID is larger than we can fit, just CRC it and use that as the ID.
-    if ((uint64_t)event->fingerId > UINT32_MAX) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        QByteArrayView bav((char*)&event->fingerId, sizeof(event->fingerId));
-        pointerId = qChecksum(bav);
-#else
-        pointerId = qChecksum((char*)&event->fingerId, sizeof(event->fingerId));
-#endif
-    }
-    else {
-        pointerId = (uint32_t)event->fingerId;
-    }
+    uint32_t pointerId = getPointerId(event->fingerId);
 
     // Try to send it as a native pen/touch event, otherwise fall back to our touch emulation
     if (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) {

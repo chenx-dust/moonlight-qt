@@ -8,6 +8,7 @@
 #include <QtGlobal>
 #include <QDir>
 #include <QGuiApplication>
+#include <QCoreApplication>
 
 // Include SDL_syswm.h after Qt headers to avoid X11 macro conflicts on Linux
 #include <SDL_syswm.h>
@@ -19,7 +20,8 @@
 #endif
 
 SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight)
-    : m_MultiController(prefs.multiController),
+    : m_Window(nullptr),
+      m_MultiController(prefs.multiController),
       m_GamepadMouse(prefs.gamepadMouse),
       m_SwapMouseButtons(prefs.swapMouseButtons),
       m_SwapWinAltKeys(prefs.swapWinAltKeys),
@@ -40,6 +42,16 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_AbsoluteMouseMode(prefs.absoluteMouseMode),
       m_AbsoluteTouchMode(prefs.absoluteTouchMode),
       m_DisabledTouchFeedback(false),
+      m_NativeTouchpadEnabled(SDL_GetHintBoolean(SDL_HINT_TRACKPAD_IS_TOUCH_ONLY, SDL_FALSE) == SDL_TRUE),
+      m_NativeTouchpadFallbackNotified(false),
+      m_NativeTouchpadDeviceLogged(false),
+      m_TouchpadFlushEventQueued(false),
+      m_NativeTouchpadTransport(NTT_UNKNOWN),
+      m_PendingTouchpadId(0),
+      m_PendingTouchpadTimestamp(0),
+      m_PendingTouchpadContactCount(0),
+      m_ActiveTouchpadId(0),
+      m_NextTouchpadPointerId(1),
       m_LeftButtonReleaseTimer(0),
       m_RightButtonReleaseTimer(0),
       m_DragTimer(0),
@@ -212,10 +224,65 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     SDL_zero(m_LastTouchDownEvent);
     SDL_zero(m_LastTouchUpEvent);
     SDL_zero(m_TouchDownEvent);
+
+    if (m_NativeTouchpadEnabled) {
+        int touchDeviceCount = SDL_GetNumTouchDevices();
+        const char* videoDriver = SDL_GetCurrentVideoDriver();
+        SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                    "Native touchpad device enumeration: videoDriver=%s touchDevices=%d",
+                    videoDriver != nullptr ? videoDriver : "none",
+                    touchDeviceCount);
+
+        bool indirectAbsoluteFound = false;
+        for (int i = 0; i < touchDeviceCount; i++) {
+            SDL_TouchID touchId = SDL_GetTouchDevice(i);
+            SDL_TouchDeviceType deviceType = SDL_GetTouchDeviceType(touchId);
+            const char* deviceTypeName;
+            switch (deviceType) {
+            case SDL_TOUCH_DEVICE_DIRECT:
+                deviceTypeName = "direct";
+                break;
+            case SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE:
+                deviceTypeName = "indirect-absolute";
+                indirectAbsoluteFound = true;
+                break;
+            case SDL_TOUCH_DEVICE_INDIRECT_RELATIVE:
+                deviceTypeName = "indirect-relative";
+                break;
+            default:
+                deviceTypeName = "invalid";
+                break;
+            }
+
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+            const char* touchName = SDL_GetTouchName(i);
+#else
+            const char* touchName = nullptr;
+#endif
+            SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                        "Native touchpad SDL device: index=%d touchId=%lld type=%s name=%s",
+                        i,
+                        static_cast<long long>(touchId),
+                        deviceTypeName,
+                        touchName != nullptr ? touchName : "unknown");
+        }
+
+        if (!indirectAbsoluteFound) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                        "No indirect-absolute touchpad is exposed by SDL; legacy pointer input remains active");
+        }
+
+#ifdef Q_OS_WIN32
+        SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                    "SDL 3.4.x does not expose Windows Precision Touchpads as indirect-absolute touch devices");
+#endif
+    }
 }
 
 SdlInputHandler::~SdlInputHandler()
 {
+    cancelNativeTouchpadContacts();
+
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
@@ -347,6 +414,8 @@ void SdlInputHandler::notifyFocusLost()
                 (int)m_KeysDown.count(),
                 isCaptureActive() ? 1 : 0);
 
+    cancelNativeTouchpadContacts();
+
     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
     // This lets user to interact with our window's title bar and with the buttons in it.
     // Doing this while the window is full-screen breaks the transition out of FS
@@ -469,6 +538,11 @@ void SdlInputHandler::setCaptureActive(bool active)
         }
     }
     else {
+        // A capture transition can happen without a window focus event (for
+        // example, when the user explicitly releases input). Ensure Sunshine
+        // never retains contacts from the previous capture state.
+        cancelNativeTouchpadContacts();
+
         if (m_FakeMouseCaptureActive) {
             // Display the cursor again
             SDL_ShowCursor(SDL_ENABLE);
@@ -489,9 +563,21 @@ void SdlInputHandler::setCaptureActive(bool active)
 void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
 {
 #if SDL_VERSION_ATLEAST(2, 0, 10)
-    if (SDL_GetTouchDeviceType(event->touchId) != SDL_TOUCH_DEVICE_DIRECT) {
-        // Ignore anything that isn't a touchscreen. We may get callbacks
-        // for trackpads, but we want to handle those in the mouse path.
+    SDL_TouchDeviceType deviceType = SDL_GetTouchDeviceType(event->touchId);
+    if (deviceType == SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE && m_NativeTouchpadEnabled) {
+        handleNativeTouchpadEvent(event);
+        return;
+    }
+    else if (deviceType == SDL_TOUCH_DEVICE_INDIRECT_RELATIVE && m_NativeTouchpadEnabled) {
+        // Relative indirect devices don't provide physical surface coordinates,
+        // so they cannot be represented by the native touchpad protocol.
+        notifyNativeTouchpadFallback();
+        handleRelativeFingerEvent(event);
+        return;
+    }
+    else if (deviceType != SDL_TOUCH_DEVICE_DIRECT) {
+        // With native touchpad input disabled, SDL leaves trackpads on the
+        // traditional mouse path. Ignore any other indirect touch callbacks.
         return;
     }
 #elif defined(Q_OS_DARWIN)
@@ -509,4 +595,342 @@ void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
     else {
         handleRelativeFingerEvent(event);
     }
+}
+
+uint32_t SdlInputHandler::getPointerId(SDL_FingerID fingerId)
+{
+    if ((uint64_t)fingerId > UINT32_MAX) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QByteArrayView bytes(reinterpret_cast<const char*>(&fingerId), sizeof(fingerId));
+        return qChecksum(bytes);
+#else
+        return qChecksum(reinterpret_cast<const char*>(&fingerId), sizeof(fingerId));
+#endif
+    }
+
+    return static_cast<uint32_t>(fingerId);
+}
+
+uint32_t SdlInputHandler::getTouchpadPointerId(SDL_FingerID fingerId)
+{
+    auto existingPointerId = m_TouchpadPointerIds.constFind(fingerId);
+    if (existingPointerId != m_TouchpadPointerIds.cend()) {
+        return existingPointerId.value();
+    }
+
+    // SDL finger IDs are signed 64-bit values, while the wire protocol uses
+    // 32-bit IDs. Allocate collision-free IDs for the lifetime of each active
+    // contact instead of truncating or reducing them to a short checksum.
+    uint32_t pointerId;
+    do {
+        pointerId = m_NextTouchpadPointerId++;
+        if (m_NextTouchpadPointerId == 0) {
+            m_NextTouchpadPointerId = 1;
+        }
+    } while (pointerId == 0 || m_TouchpadPointerIds.values().contains(pointerId));
+
+    m_TouchpadPointerIds.insert(fingerId, pointerId);
+    return pointerId;
+}
+
+void SdlInputHandler::notifyNativeTouchpadFallback()
+{
+    if (m_NativeTouchpadFallbackNotified) {
+        return;
+    }
+
+    m_NativeTouchpadFallbackNotified = true;
+    SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                "Native touchpad input is unavailable; using software pointer fallback");
+
+    Session* session = Session::get();
+    if (session != nullptr) {
+        session->showStreamingToast(
+                QCoreApplication::translate("SdlInputHandler",
+                                            "Native touchpad input is unavailable. Using pointer fallback; disable high-precision touchpad input and restart Moonlight to restore full system gestures."),
+                5000);
+    }
+}
+
+void SdlInputHandler::handleNativeTouchpadEvent(SDL_TouchFingerEvent* event)
+{
+    if (!m_NativeTouchpadDeviceLogged) {
+        SDL_version runtimeVersion;
+        SDL_GetVersion(&runtimeVersion);
+        SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                    "Native touchpad device detected: touchId=%lld type=indirect-absolute SDL=%u.%u.%u",
+                    static_cast<long long>(event->touchId),
+                    runtimeVersion.major, runtimeVersion.minor, runtimeVersion.patch);
+        m_NativeTouchpadDeviceLogged = true;
+    }
+
+    if (m_NativeTouchpadTransport == NTT_UNKNOWN) {
+        uint32_t hostFeatures = LiGetHostFeatureFlags();
+        if (hostFeatures & LI_FF_TOUCHPAD_FRAME_EVENTS) {
+            m_NativeTouchpadTransport = NTT_FRAME;
+            SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                        "Native touchpad transport selected: frame (hostFeatures=0x%08x)",
+                        hostFeatures);
+        }
+        else if (hostFeatures & LI_FF_TOUCHPAD_EVENTS) {
+            m_NativeTouchpadTransport = NTT_INDIVIDUAL;
+            SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                        "Native touchpad transport selected: individual (hostFeatures=0x%08x)",
+                        hostFeatures);
+        }
+        else {
+            m_NativeTouchpadTransport = NTT_SOFTWARE_POINTER;
+            SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                        "Native touchpad transport selected: software-pointer (hostFeatures=0x%08x)",
+                        hostFeatures);
+        }
+    }
+
+    if (m_NativeTouchpadTransport == NTT_SOFTWARE_POINTER) {
+        notifyNativeTouchpadFallback();
+        handleRelativeFingerEvent(event);
+        return;
+    }
+
+    uint8_t eventType;
+    switch (event->type) {
+    case SDL_FINGERDOWN:
+        eventType = LI_TOUCH_EVENT_DOWN;
+        break;
+    case SDL_FINGERMOTION:
+        eventType = LI_TOUCH_EVENT_MOVE;
+        break;
+    case SDL_FINGERUP:
+        eventType = LI_TOUCH_EVENT_UP;
+        break;
+    default:
+        return;
+    }
+
+    if ((!m_ActiveTouchpadContacts.isEmpty() || !m_IgnoredTouchpadContacts.isEmpty()) &&
+            event->touchId != m_ActiveTouchpadId) {
+        // The wire protocol has no device identifier. Finish contacts from the
+        // previous device before switching to another physical touchpad.
+        cancelNativeTouchpadContacts();
+    }
+    m_ActiveTouchpadId = event->touchId;
+
+    if (m_IgnoredTouchpadContacts.contains(event->fingerId)) {
+        if (eventType == LI_TOUCH_EVENT_UP || eventType == LI_TOUCH_EVENT_CANCEL) {
+            m_IgnoredTouchpadContacts.remove(event->fingerId);
+            if (m_ActiveTouchpadContacts.isEmpty() && m_IgnoredTouchpadContacts.isEmpty()) {
+                m_ActiveTouchpadId = 0;
+            }
+        }
+        return;
+    }
+
+    bool contactIsActive = m_ActiveTouchpadContacts.contains(event->fingerId);
+    if (eventType == LI_TOUCH_EVENT_DOWN && !contactIsActive &&
+            m_ActiveTouchpadContacts.size() >= MAX_TOUCHPAD_FRAME_CONTACTS) {
+        m_IgnoredTouchpadContacts.insert(event->fingerId);
+        SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                    "Native touchpad contact limit reached; ignoring fingerId=%lld",
+                    static_cast<long long>(event->fingerId));
+        return;
+    }
+    if (eventType != LI_TOUCH_EVENT_DOWN && !contactIsActive) {
+        // Do not create an orphaned Move/Up pointer if its Down was not seen or
+        // was deliberately ignored because the five-contact limit was reached.
+        return;
+    }
+
+    if (m_PendingTouchpadContactCount > 0 &&
+            (event->touchId != m_PendingTouchpadId ||
+             event->timestamp != m_PendingTouchpadTimestamp)) {
+        sendPendingTouchpadFrame();
+    }
+    if (m_PendingTouchpadContactCount == MAX_TOUCHPAD_FRAME_CONTACTS) {
+        sendPendingTouchpadFrame();
+    }
+
+    if (m_PendingTouchpadContactCount == 0) {
+        m_PendingTouchpadId = event->touchId;
+        m_PendingTouchpadTimestamp = event->timestamp;
+    }
+
+    NativeTouchpadContact contact = {
+        eventType,
+        getTouchpadPointerId(event->fingerId),
+        SDL_clamp(event->x, 0.0f, 1.0f),
+        SDL_clamp(event->y, 0.0f, 1.0f),
+        SDL_clamp(event->pressure, 0.0f, 1.0f),
+    };
+    m_PendingTouchpadContacts[m_PendingTouchpadContactCount++] = contact;
+
+    if (eventType == LI_TOUCH_EVENT_UP || eventType == LI_TOUCH_EVENT_CANCEL) {
+        m_ActiveTouchpadContacts.remove(event->fingerId);
+        m_TouchpadPointerIds.remove(event->fingerId);
+    }
+    else {
+        m_ActiveTouchpadContacts.insert(event->fingerId, contact);
+    }
+    if (m_ActiveTouchpadContacts.isEmpty() && m_IgnoredTouchpadContacts.isEmpty()) {
+        m_ActiveTouchpadId = 0;
+    }
+
+    if (!m_TouchpadFlushEventQueued) {
+        SDL_Event flushEvent = {};
+        flushEvent.type = SDL_USEREVENT;
+        flushEvent.user.code = SDL_CODE_FLUSH_TOUCHPAD_FRAME;
+        flushEvent.user.data1 = this;
+        if (SDL_PushEvent(&flushEvent) > 0) {
+            m_TouchpadFlushEventQueued = true;
+        }
+        else {
+            SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                        "Unable to queue touchpad frame flush: %s",
+                        SDL_GetError());
+            sendPendingTouchpadFrame();
+        }
+    }
+}
+
+void SdlInputHandler::sendNativeTouchpadContacts(const NativeTouchpadContact* contacts, int contactCount)
+{
+    uint8_t eventTypes[MAX_TOUCHPAD_FRAME_CONTACTS];
+    uint32_t pointerIds[MAX_TOUCHPAD_FRAME_CONTACTS];
+    float x[MAX_TOUCHPAD_FRAME_CONTACTS];
+    float y[MAX_TOUCHPAD_FRAME_CONTACTS];
+    float pressure[MAX_TOUCHPAD_FRAME_CONTACTS];
+
+    for (int i = 0; i < contactCount; i++) {
+        eventTypes[i] = contacts[i].eventType;
+        pointerIds[i] = contacts[i].pointerId;
+        x[i] = contacts[i].x;
+        y[i] = contacts[i].y;
+        pressure[i] = contacts[i].pressure;
+    }
+
+    if (m_NativeTouchpadTransport == NTT_FRAME) {
+        int rc = LiSendTouchpadFrameEvent(static_cast<uint8_t>(contactCount),
+                                          eventTypes, pointerIds, x, y, pressure,
+                                          LI_ROT_UNKNOWN, 0, 0, 0);
+        if (rc == LI_ERR_UNSUPPORTED) {
+            if (LiGetHostFeatureFlags() & LI_FF_TOUCHPAD_EVENTS) {
+                m_NativeTouchpadTransport = NTT_INDIVIDUAL;
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                            "Native touchpad transport downgraded: frame -> individual");
+            }
+            else {
+                m_NativeTouchpadTransport = NTT_SOFTWARE_POINTER;
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                            "Native touchpad transport downgraded: frame -> software-pointer");
+                transitionNativeTouchpadToSoftwarePointer();
+                notifyNativeTouchpadFallback();
+                return;
+            }
+        }
+        else {
+            if (rc != 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                            "LiSendTouchpadFrameEvent failed: %d",
+                            rc);
+            }
+            return;
+        }
+    }
+
+    if (m_NativeTouchpadTransport == NTT_INDIVIDUAL) {
+        for (int i = 0; i < contactCount; i++) {
+            int rc = LiSendTouchpadEvent(eventTypes[i], pointerIds[i],
+                                         x[i], y[i], pressure[i],
+                                         0.0f, 0.0f, LI_ROT_UNKNOWN,
+                                         0, 0, 0);
+            if (rc == LI_ERR_UNSUPPORTED) {
+                m_NativeTouchpadTransport = NTT_SOFTWARE_POINTER;
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                            "Native touchpad transport downgraded: individual -> software-pointer");
+                transitionNativeTouchpadToSoftwarePointer();
+                notifyNativeTouchpadFallback();
+                return;
+            }
+            else if (rc != 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                            "LiSendTouchpadEvent failed: %d",
+                            rc);
+            }
+        }
+    }
+}
+
+void SdlInputHandler::transitionNativeTouchpadToSoftwarePointer()
+{
+    // The relative touch handler cannot process Move/Up events until it has a
+    // matching Down. Seed up to the two contacts supported by the legacy
+    // software pointer path, suppressing tap/drag recognition for this partial
+    // gesture because its original Down was sent through the native protocol.
+    SDL_zero(m_TouchDownEvent);
+    int relativeFingerCount = 0;
+
+    for (int i = 0; i < SDL_GetNumTouchFingers(m_ActiveTouchpadId) &&
+                    relativeFingerCount < MAX_FINGERS; i++) {
+        SDL_Finger* finger = SDL_GetTouchFinger(m_ActiveTouchpadId, i);
+        if (finger == nullptr || !m_ActiveTouchpadContacts.contains(finger->id)) {
+            continue;
+        }
+
+        const NativeTouchpadContact& contact = m_ActiveTouchpadContacts[finger->id];
+        SDL_TouchFingerEvent& downEvent = m_TouchDownEvent[relativeFingerCount++];
+        downEvent.type = SDL_FINGERDOWN;
+        downEvent.touchId = m_ActiveTouchpadId;
+        downEvent.fingerId = finger->id;
+        downEvent.timestamp = 0;
+        downEvent.x = contact.x;
+        downEvent.y = contact.y;
+        downEvent.pressure = contact.pressure;
+    }
+
+    m_NumFingersDown = relativeFingerCount;
+}
+
+void SdlInputHandler::sendPendingTouchpadFrame()
+{
+    if (m_PendingTouchpadContactCount == 0) {
+        return;
+    }
+
+    sendNativeTouchpadContacts(m_PendingTouchpadContacts,
+                               m_PendingTouchpadContactCount);
+    m_PendingTouchpadContactCount = 0;
+    m_PendingTouchpadId = 0;
+    m_PendingTouchpadTimestamp = 0;
+}
+
+void SdlInputHandler::flushPendingTouchpadFrameEvent()
+{
+    m_TouchpadFlushEventQueued = false;
+    sendPendingTouchpadFrame();
+}
+
+void SdlInputHandler::cancelNativeTouchpadContacts()
+{
+    sendPendingTouchpadFrame();
+
+    NativeTouchpadContact contacts[MAX_TOUCHPAD_FRAME_CONTACTS];
+    int contactCount = 0;
+    for (auto it = m_ActiveTouchpadContacts.cbegin();
+         it != m_ActiveTouchpadContacts.cend(); ++it) {
+        NativeTouchpadContact contact = it.value();
+        contact.eventType = LI_TOUCH_EVENT_CANCEL;
+        contacts[contactCount++] = contact;
+
+        if (contactCount == MAX_TOUCHPAD_FRAME_CONTACTS) {
+            sendNativeTouchpadContacts(contacts, contactCount);
+            contactCount = 0;
+        }
+    }
+    if (contactCount > 0) {
+        sendNativeTouchpadContacts(contacts, contactCount);
+    }
+
+    m_ActiveTouchpadContacts.clear();
+    m_TouchpadPointerIds.clear();
+    m_IgnoredTouchpadContacts.clear();
+    m_ActiveTouchpadId = 0;
 }

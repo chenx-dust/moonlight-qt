@@ -5,6 +5,9 @@
 
 #include "SDL_compat.h"
 
+#include <QHash>
+#include <QSet>
+
 struct GamepadState {
     SDL_GameController* controller;
     SDL_JoystickID jsId;
@@ -74,6 +77,10 @@ struct DualSenseOutputReport{
 
 #define MAX_FINGERS 2
 
+#define MAX_TOUCHPAD_FRAME_CONTACTS 5
+
+#define SDL_CODE_FLUSH_TOUCHPAD_FRAME 106
+
 #define GAMEPAD_HAPTIC_METHOD_NONE 0
 #define GAMEPAD_HAPTIC_METHOD_LEFTRIGHT 1
 #define GAMEPAD_HAPTIC_METHOD_SIMPLERUMBLE 2
@@ -129,6 +136,8 @@ public:
     void setAdaptiveTriggers(uint16_t controllerNumber, DualSenseOutputReport *report);
 
     void handleTouchFingerEvent(SDL_TouchFingerEvent* event);
+
+    void flushPendingTouchpadFrameEvent();
 
     int getAttachedGamepadMask();
 
@@ -201,6 +210,30 @@ private:
 
     void handleRelativeFingerEvent(SDL_TouchFingerEvent* event);
 
+    void handleNativeTouchpadEvent(SDL_TouchFingerEvent* event);
+
+    void notifyNativeTouchpadFallback();
+
+    void sendPendingTouchpadFrame();
+
+    void cancelNativeTouchpadContacts();
+
+    static uint32_t getPointerId(SDL_FingerID fingerId);
+
+    uint32_t getTouchpadPointerId(SDL_FingerID fingerId);
+
+    void transitionNativeTouchpadToSoftwarePointer();
+
+    struct NativeTouchpadContact {
+        uint8_t eventType;
+        uint32_t pointerId;
+        float x;
+        float y;
+        float pressure;
+    };
+
+    void sendNativeTouchpadContacts(const NativeTouchpadContact* contacts, int contactCount);
+
     static
     Uint32 longPressTimerCallback(Uint32 interval, void* param);
 
@@ -256,6 +289,28 @@ private:
     bool m_AbsoluteMouseMode;
     bool m_AbsoluteTouchMode;
     bool m_DisabledTouchFeedback;
+
+    enum NativeTouchpadTransport {
+        NTT_UNKNOWN,
+        NTT_FRAME,
+        NTT_INDIVIDUAL,
+        NTT_SOFTWARE_POINTER,
+    };
+
+    bool m_NativeTouchpadEnabled;
+    bool m_NativeTouchpadFallbackNotified;
+    bool m_NativeTouchpadDeviceLogged;
+    bool m_TouchpadFlushEventQueued;
+    NativeTouchpadTransport m_NativeTouchpadTransport;
+    SDL_TouchID m_PendingTouchpadId;
+    Uint32 m_PendingTouchpadTimestamp;
+    int m_PendingTouchpadContactCount;
+    NativeTouchpadContact m_PendingTouchpadContacts[MAX_TOUCHPAD_FRAME_CONTACTS];
+    SDL_TouchID m_ActiveTouchpadId;
+    QHash<SDL_FingerID, NativeTouchpadContact> m_ActiveTouchpadContacts;
+    QHash<SDL_FingerID, uint32_t> m_TouchpadPointerIds;
+    QSet<SDL_FingerID> m_IgnoredTouchpadContacts;
+    uint32_t m_NextTouchpadPointerId;
 
     SDL_TouchFingerEvent m_TouchDownEvent[MAX_FINGERS];
     SDL_TimerID m_LeftButtonReleaseTimer;

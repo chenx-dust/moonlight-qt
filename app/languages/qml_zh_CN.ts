@@ -812,6 +812,14 @@
     </message>
 </context>
 <context>
+    <name>SdlInputHandler</name>
+    <message>
+        <location filename="../streaming/input/input.cpp" line="567"/>
+        <source>Native touchpad input is unavailable. Using pointer fallback; disable high-precision touchpad input and restart Moonlight to restore full system gestures.</source>
+        <translation>原生触控板输入不可用，当前使用指针回退。若要恢复完整的系统手势，请关闭高精度触控板输入并重启 Moonlight。</translation>
+    </message>
+</context>
+<context>
     <name>SettingsView</name>
     <message>
         <location filename="../gui/SettingsView.qml" line="13"/>
@@ -1293,6 +1301,16 @@
         <location filename="../gui/SettingsView.qml" line="1413"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>选中时，触摸屏就像一个触控板。取消选中时，触摸屏将直接控制鼠标指针。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1975"/>
+        <source>Use high-precision touchpad input when available</source>
+        <translation>可用时使用高精度触控板输入</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1985"/>
+        <source>Sends native multi-touch trackpad contacts to compatible Sunshine hosts. Unsupported devices and hosts fall back to pointer input. Restart Moonlight after changing this setting.</source>
+        <translation>向兼容的 Sunshine 主机发送原生多点触控板接触信息。不支持的设备和主机将回退到指针输入。更改此设置后请重启 Moonlight。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1420"/>

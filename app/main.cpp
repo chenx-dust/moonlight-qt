@@ -713,6 +713,34 @@ int main(int argc, char *argv[])
     // initializing the SDL video subsystem to have any effect.
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
 
+    // SDL must decide whether to expose trackpads as raw multitouch devices before
+    // any subsystem is initialized. When disabled, leave trackpads on the traditional
+    // OS pointer path so system gestures and pointer acceleration remain unchanged.
+    bool nativeTouchpadEnabled = StreamingPreferences::isNativeTouchpadEnabledAtStartup();
+    SDL_bool trackpadHintAccepted;
+    if (nativeTouchpadEnabled) {
+        trackpadHintAccepted = SDL_SetHint(SDL_HINT_TRACKPAD_IS_TOUCH_ONLY, "1");
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    }
+    else {
+        trackpadHintAccepted = SDL_SetHint(SDL_HINT_TRACKPAD_IS_TOUCH_ONLY, "0");
+    }
+    bool effectiveNativeTouchpad =
+            SDL_GetHintBoolean(SDL_HINT_TRACKPAD_IS_TOUCH_ONLY, SDL_FALSE) == SDL_TRUE;
+    bool touchMouseEventsEnabled =
+            SDL_GetHintBoolean(SDL_HINT_TOUCH_MOUSE_EVENTS, SDL_TRUE) == SDL_TRUE;
+
+    // SDL filters non-application categories more aggressively by default.
+    // Enable informational input diagnostics so the requested/effective state,
+    // device detection, and selected transport are visible in normal log files.
+    SDL_LogSetPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_INFO);
+    SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
+                "Native touchpad input requested: %s; effective: %s; hintAccepted: %s; touchMouseEvents: %s",
+                nativeTouchpadEnabled ? "enabled" : "disabled",
+                effectiveNativeTouchpad ? "enabled" : "disabled",
+                trackpadHintAccepted == SDL_TRUE ? "yes" : "no",
+                touchMouseEventsEnabled ? "enabled" : "disabled");
+
     // We use MMAL to render on Raspberry Pi, so we do not require DRM master.
     SDL_SetHint(SDL_HINT_KMSDRM_REQUIRE_DRM_MASTER, "0");
 
