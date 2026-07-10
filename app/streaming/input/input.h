@@ -7,6 +7,11 @@
 
 #include <QHash>
 #include <QSet>
+#include <memory>
+
+#ifdef Q_OS_WIN32
+class WindowsTouchpadInput;
+#endif
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -218,6 +223,10 @@ private:
 
     void cancelNativeTouchpadContacts();
 
+    void cancelWindowsTouchpadContacts();
+
+    void selectNativeTouchpadTransport();
+
     static uint32_t getPointerId(SDL_FingerID fingerId);
 
     uint32_t getTouchpadPointerId(SDL_FingerID fingerId);
@@ -232,7 +241,21 @@ private:
         float pressure;
     };
 
-    void sendNativeTouchpadContacts(const NativeTouchpadContact* contacts, int contactCount);
+    void sendNativeTouchpadContacts(const NativeTouchpadContact* contacts, int contactCount,
+                                    uint16_t deviceWidthMm = 0, uint16_t deviceHeightMm = 0,
+                                    uint8_t buttonState = 0, bool windowsSource = false);
+
+    void handleWindowsTouchpadFrame(uint64_t deviceId,
+                                    const uint32_t* pointerIds,
+                                    const float* x, const float* y, const float* pressure,
+                                    const uint8_t* touching,
+                                    int contactCount);
+
+    bool shouldSuppressWindowsTouchpadMouseEvent(Uint32 mouseId);
+
+#ifdef Q_OS_WIN32
+    friend class WindowsTouchpadInput;
+#endif
 
     static
     Uint32 longPressTimerCallback(Uint32 interval, void* param);
@@ -311,6 +334,16 @@ private:
     QHash<SDL_FingerID, uint32_t> m_TouchpadPointerIds;
     QSet<SDL_FingerID> m_IgnoredTouchpadContacts;
     uint32_t m_NextTouchpadPointerId;
+    QHash<uint32_t, NativeTouchpadContact> m_ActiveWindowsTouchpadContacts;
+    uint64_t m_ActiveWindowsTouchpadDevice;
+    Uint32 m_LastWindowsTouchpadFrameTicks;
+    bool m_WindowsTouchpadAbsoluteFallbackLogged;
+    bool m_WindowsTouchpadMouseSuppressionLogged;
+    bool m_WindowsTouchpadAlternateMouseIdLogged;
+
+#ifdef Q_OS_WIN32
+    std::unique_ptr<WindowsTouchpadInput> m_WindowsTouchpadInput;
+#endif
 
     SDL_TouchFingerEvent m_TouchDownEvent[MAX_FINGERS];
     SDL_TimerID m_LeftButtonReleaseTimer;

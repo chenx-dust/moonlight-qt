@@ -166,8 +166,11 @@ unix:if(!macx|disable-prebuilts) {
     }
 }
 win32 {
-    LIBS += -llibssl -llibcrypto -lSDL2 -lSDL2_ttf -lavcodec -lavutil -lswscale -lopus -ldxgi -ld3d11 -llibplacebo
+    LIBS += -llibssl -llibcrypto -lSDL2 -lSDL2_ttf -lavcodec -lavutil -lswscale -lopus -ldxgi -ld3d11 -llibplacebo -lhid
     CONFIG += ffmpeg libplacebo
+
+    SOURCES += streaming/input/wintouchpad.cpp
+    HEADERS += streaming/input/wintouchpad.h
 }
 win32:!winrt {
     CONFIG += discord-rpc

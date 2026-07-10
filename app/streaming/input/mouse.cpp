@@ -78,24 +78,37 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         // Ignore synthetic mouse events
         return;
     }
-
-    // Batch all pending mouse motion events to save CPU time
-    Sint32 x = event->x, y = event->y, xrel = event->xrel, yrel = event->yrel;
-    SDL_Event nextEvent;
-    while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
-        event = &nextEvent.motion;
-
-        // Ignore synthetic mouse events
-        if (event->which != SDL_TOUCH_MOUSEID) {
-            x = event->x;
-            y = event->y;
-            xrel += event->xrel;
-            yrel += event->yrel;
-        }
+    else if (shouldSuppressWindowsTouchpadMouseEvent(event->which)) {
+        // The same Windows Precision Touchpad input is being sent through the
+        // native touchpad protocol. Drop the system-promoted pointer motion.
+        return;
     }
 
-    // We should not reference the original event anymore
-    event = nullptr;
+    // Batch all pending mouse motion events to save CPU time
+    Sint32 x = 0, y = 0, xrel = 0, yrel = 0;
+    bool haveMouseMotion = false;
+    auto accumulateMouseMotion = [&](const SDL_MouseMotionEvent& motion) {
+        if (motion.which == SDL_TOUCH_MOUSEID ||
+                shouldSuppressWindowsTouchpadMouseEvent(motion.which)) {
+            return;
+        }
+
+        x = motion.x;
+        y = motion.y;
+        xrel += motion.xrel;
+        yrel += motion.yrel;
+        haveMouseMotion = true;
+    };
+
+    accumulateMouseMotion(*event);
+    SDL_Event nextEvent;
+    while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
+        accumulateMouseMotion(nextEvent.motion);
+    }
+
+    if (!haveMouseMotion) {
+        return;
+    }
 
     if (m_AbsoluteMouseMode) {
         int windowWidth, windowHeight;
@@ -162,6 +175,10 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
     }
     else if (event->which == SDL_TOUCH_MOUSEID) {
         // Ignore synthetic mouse events
+        return;
+    }
+    else if (shouldSuppressWindowsTouchpadMouseEvent(event->which)) {
+        // Native touchpad frames replace Windows' promoted scroll gestures.
         return;
     }
 
